@@ -3,7 +3,10 @@ import {
   recordCatalogCache,
 } from "#workers/d1-read-metrics";
 import {
+  CATALOG_EDGE_CACHE_SECONDS,
+  CATALOG_STORE_TTL_SECONDS,
   catalogCacheKey,
+  catalogStoreKey,
   type PublicCatalogEdgeCache,
 } from "./public-catalog-edge-cache";
 import { publicCatalogMainImageUrl } from "../domain/catalog-main-image";
@@ -1166,16 +1169,31 @@ export function createD1PublicCatalogRepository(
       return load();
     }
     const key = await catalogCacheKey(edge.origin, token, scope);
+    const parentKey = parent
+      ? await catalogCacheKey(edge.origin, token, parent.scope)
+      : null;
+    const fillColo = (target: Request, body: string) =>
+      edge.waitUntil(
+        edge.cache
+          .put(
+            target,
+            new Response(body, {
+              headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": `public, max-age=${CATALOG_EDGE_CACHE_SECONDS}`,
+              },
+            }),
+          )
+          .catch(() => {}),
+      );
     try {
       const cached = await edge.cache.match(key);
       if (cached) {
         recordCatalogCache(database, "edge");
         return (await cached.json()) as T;
       }
-      if (parent) {
-        const all = await edge.cache.match(
-          await catalogCacheKey(edge.origin, token, parent.scope),
-        );
+      if (parent && parentKey) {
+        const all = await edge.cache.match(parentKey);
         if (all) {
           recordCatalogCache(database, "edge");
           return parent.select((await all.json()) as T);
@@ -1183,6 +1201,29 @@ export function createD1PublicCatalogRepository(
       }
     } catch {
       /* A cache outage must not take down the catalog. */
+    }
+    // Single-SKU reads cost a handful of D1 rows, so they stay out of KV to keep
+    // its daily write allowance for the expensive category and catalog scopes.
+    const store = scope.startsWith("sku:") ? undefined : edge.store;
+    if (store) {
+      try {
+        const stored = await store.get(catalogStoreKey(key));
+        if (stored !== null) {
+          recordCatalogCache(database, "global");
+          fillColo(key, stored);
+          return JSON.parse(stored) as T;
+        }
+        if (parent && parentKey) {
+          const all = await store.get(catalogStoreKey(parentKey));
+          if (all !== null) {
+            recordCatalogCache(database, "global");
+            fillColo(parentKey, all);
+            return parent.select(JSON.parse(all) as T);
+          }
+        }
+      } catch {
+        /* KV outages or exhausted quotas fall back to D1. */
+      }
     }
     recordCatalogCache(database, "miss");
     const result = await load();
@@ -1192,16 +1233,18 @@ export function createD1PublicCatalogRepository(
       (await database.prepare(catalogFreshnessSql).first()) ?? null,
     );
     if (current === token && result !== null) {
-      edge.waitUntil(
-        edge.cache
-          .put(
-            key,
-            Response.json(result, {
-              headers: { "Cache-Control": "public, max-age=3600" },
-            }),
-          )
-          .catch(() => {}),
-      );
+      const body = JSON.stringify(result);
+      fillColo(key, body);
+      if (store)
+        edge.waitUntil(
+          Promise.resolve()
+            .then(() =>
+              store.put(catalogStoreKey(key), body, {
+                expirationTtl: CATALOG_STORE_TTL_SECONDS,
+              }),
+            )
+            .catch(() => {}),
+        );
     }
     return result;
   }

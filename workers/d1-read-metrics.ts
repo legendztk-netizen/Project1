@@ -6,11 +6,11 @@ export function catalogCacheBinding(database: D1Database): D1Database {
 
 const cacheMetrics = new WeakMap<
   D1Database,
-  Record<"memory" | "edge" | "miss", number>
+  Record<"memory" | "edge" | "global" | "miss", number>
 >();
 export function recordCatalogCache(
   database: D1Database,
-  tier: "memory" | "edge" | "miss",
+  tier: "memory" | "edge" | "global" | "miss",
 ) {
   const counter = cacheMetrics.get(database);
   if (counter) counter[tier]++;
@@ -21,7 +21,7 @@ export function meterD1(database: D1Database) {
     queries: 0,
     rowsRead: 0,
     rowsWritten: 0,
-    catalogCache: { memory: 0, edge: 0, miss: 0 },
+    catalogCache: { memory: 0, edge: 0, global: 0, miss: 0 },
   };
   const underlying = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
   const record = (result: D1Result) => {

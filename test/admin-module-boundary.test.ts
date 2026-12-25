@@ -174,3 +174,40 @@ it("opens the Customer Directory with its own grant and shows RFQs and Orders on
   });
   expect((await call("/admin/customers")).status).toBe(403);
 });
+
+it("rejects disallowed SEO-tool link crawlers before loaders while serving robots.txt and search engines", async () => {
+  const seRanking =
+    "Mozilla/5.0 (compatible; SERankingBacklinksBot/1.0; +https://seranking.com/backlinks-crawler)";
+  const googlebot =
+    "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+
+  const blocked = await worker.fetch(
+    new Request("http://localhost/catalog/hose-ends", {
+      headers: { "User-Agent": seRanking },
+    }) as Request<unknown, IncomingRequestCfProperties>,
+    env,
+    {} as ExecutionContext,
+  );
+  expect(blocked.status).toBe(403);
+  expect(mocks.handle).not.toHaveBeenCalled();
+
+  const robots = await worker.fetch(
+    new Request("http://localhost/robots.txt", {
+      headers: { "User-Agent": seRanking },
+    }) as Request<unknown, IncomingRequestCfProperties>,
+    env,
+    {} as ExecutionContext,
+  );
+  expect(robots.status).toBe(200);
+  expect(mocks.handle).toHaveBeenCalledTimes(1);
+
+  const google = await worker.fetch(
+    new Request("http://localhost/catalog/hose-ends", {
+      headers: { "User-Agent": googlebot },
+    }) as Request<unknown, IncomingRequestCfProperties>,
+    { ...env, DB: {} as D1Database },
+    {} as ExecutionContext,
+  );
+  expect(google.status).toBe(200);
+  expect(mocks.handle).toHaveBeenCalledTimes(2);
+});

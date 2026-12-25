@@ -3,11 +3,22 @@ import { describe, expect, it } from "vitest";
 import {
   adminRobotsTxt,
   isAdminHost,
+  isBlockedSeoCrawler,
   robotsTxt,
   storefrontNoindex,
 } from "../app/modules/storefront/domain/robots";
 
 const production = [
+  "User-agent: SERankingBacklinksBot",
+  "User-agent: AhrefsBot",
+  "User-agent: SemrushBot",
+  "User-agent: MJ12bot",
+  "User-agent: DotBot",
+  "User-agent: BLEXBot",
+  "User-agent: DataForSeoBot",
+  "User-agent: barkrowler",
+  "Disallow: /",
+  "",
   "User-agent: *",
   "Allow: /",
   "",
@@ -18,7 +29,7 @@ const adminOrigin = "https://admin.customhoseco.com";
 const noindex = (url: string) => storefrontNoindex(new URL(url), adminOrigin);
 
 describe("storefront robots.txt", () => {
-  it("allows every crawler and points at the sitemap", () => {
+  it("allows search engines, turns away SEO-tool link crawlers and points at the sitemap", () => {
     expect(robotsTxt("https://customhoseco.com")).toBe(production);
   });
 
@@ -48,6 +59,35 @@ describe("storefront robots.txt", () => {
     expect(
       isAdminHost(new URL("https://customhoseco.com/robots.txt"), adminOrigin),
     ).toBe(false);
+  });
+
+  it("recognises blocked SEO-tool link crawlers without matching search engines or browsers", () => {
+    expect(
+      isBlockedSeoCrawler(
+        "Mozilla/5.0 (compatible; SERankingBacklinksBot/1.0; +https://seranking.com/backlinks-crawler)",
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedSeoCrawler(
+        "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)",
+      ),
+    ).toBe(true);
+    expect(
+      isBlockedSeoCrawler(
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+      ),
+    ).toBe(false);
+    expect(
+      isBlockedSeoCrawler(
+        "Mozilla/5.0 AppleWebKit/537.36 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)",
+      ),
+    ).toBe(false);
+    expect(
+      isBlockedSeoCrawler(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/160.0.0.0 Safari/537.36",
+      ),
+    ).toBe(false);
+    expect(isBlockedSeoCrawler(null)).toBe(false);
   });
 });
 
