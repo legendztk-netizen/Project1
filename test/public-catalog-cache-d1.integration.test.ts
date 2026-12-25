@@ -385,3 +385,114 @@ it("caches the hoses Build a Hose may offer as one small entry", async () => {
   expect(next.metrics.rowsRead).toBeLessThan(50);
   expect(next.metrics.catalogCache.edge).toBe(1);
 });
+
+// Crawlers rotate through many data centers; the Cache API is per colo, so each new colo
+// used to re-read the catalog from D1. The KV tier is shared by every colo.
+it("serves a cold data center from the shared KV tier without reading the catalog", async () => {
+  const kv = new Map<string, string>();
+  const kvWrites: string[] = [];
+  const writes: Promise<unknown>[] = [];
+  const store = {
+    get: async (key: string) => kv.get(key) ?? null,
+    put: async (key: string, value: string) => {
+      kvWrites.push(key);
+      kv.set(key, value);
+    },
+  };
+  const colo = () => {
+    const storage = new Map<string, Response>();
+    return {
+      storage,
+      edgeCache: {
+        origin: "https://customhoseco.com",
+        store,
+        cache: {
+          match: async (request: RequestInfo | URL) =>
+            storage.get((request as Request).url)?.clone(),
+          put: async (request: RequestInfo | URL, response: Response) => {
+            storage.set((request as Request).url, response.clone());
+          },
+        },
+        waitUntil: (promise: Promise<unknown>) => {
+          writes.push(promise);
+        },
+      },
+    };
+  };
+  const category = full[0].category;
+
+  const first = colo();
+  const firstMeter = meterD1(db);
+  const firstRepository = createD1PublicCatalogRepository(firstMeter.binding, {
+    sharedCache: true,
+    edgeCache: first.edgeCache,
+  });
+  const summaries = await firstRepository.browseSummaries({ category });
+  const items = await firstRepository.browse({ category });
+  await firstRepository.findItem(full[0].sku);
+  await Promise.all(writes);
+  expect(firstMeter.metrics.catalogCache.miss).toBeGreaterThan(0);
+  expect(firstMeter.metrics.rowsRead).toBeGreaterThan(100);
+  // Single-SKU reads are cheap in D1 and stay out of KV to save its write allowance.
+  expect(kvWrites.some((key) => key.includes("sku%3A"))).toBe(false);
+  expect(kvWrites.length).toBeGreaterThan(0);
+
+  clearPublicCatalogCache(); // A fresh isolate in another colo with an empty Cache API.
+  const second = colo();
+  const secondMeter = meterD1(db);
+  const secondRepository = createD1PublicCatalogRepository(
+    secondMeter.binding,
+    {
+      sharedCache: true,
+      edgeCache: second.edgeCache,
+    },
+  );
+  expect(await secondRepository.browseSummaries({ category })).toEqual(
+    summaries,
+  );
+  expect(await secondRepository.browse({ category })).toEqual(items);
+  expect(secondMeter.metrics.rowsRead).toBeLessThan(50);
+  expect(secondMeter.metrics.catalogCache.miss).toBe(0);
+  expect(secondMeter.metrics.catalogCache.global).toBeGreaterThan(0);
+  await Promise.all(writes);
+  // The colo is backfilled from KV, so its next isolate skips KV as well.
+  expect(second.storage.size).toBeGreaterThan(0);
+
+  // A catalog change moves the token: KV entries for the old token are never served.
+  await db
+    .prepare(
+      "UPDATE cutting_labeling_fee_rates SET version=version+1, rate_per_piece=rate_per_piece+0.01 WHERE scope_key='global'",
+    )
+    .run();
+  clearPublicCatalogCache();
+  const changed = meterD1(db);
+  const refreshed = await createD1PublicCatalogRepository(changed.binding, {
+    sharedCache: true,
+    edgeCache: colo().edgeCache,
+  }).browseSummaries({ category });
+  expect(changed.metrics.catalogCache.global).toBe(0);
+  expect(changed.metrics.rowsRead).toBeGreaterThan(100);
+  expect(refreshed).toEqual(
+    await createD1PublicCatalogRepository(db).browseSummaries({ category }),
+  );
+  await Promise.all(writes);
+
+  // An unavailable or exhausted KV quota degrades to D1 instead of failing the page.
+  clearPublicCatalogCache();
+  const broken = colo().edgeCache;
+  broken.store = {
+    get: async () => {
+      throw new Error("KV get() limit exceeded for the day.");
+    },
+    put: async () => {
+      throw new Error("KV put() limit exceeded for the day.");
+    },
+  };
+  expect(
+    await createD1PublicCatalogRepository(db, {
+      sharedCache: true,
+      edgeCache: broken,
+    }).browseSummaries({ category }),
+  ).toEqual(refreshed);
+  await Promise.all(writes);
+}, 120000);

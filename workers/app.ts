@@ -3,6 +3,7 @@ import {
   canAccessAdminPath,
   adminPathModule,
 } from "../app/modules/admin/domain/admin-module-access";
+import { isBlockedSeoCrawler } from "../app/modules/storefront/domain/robots";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { RouterContextProvider, createRequestHandler } from "react-router";
 
@@ -72,14 +73,25 @@ export default {
   async fetch(request, env, ctx) {
     const runtime = validateRuntimeEnvironment(env);
     const url = new URL(request.url);
-    const area = catalogRequestArea(url.pathname);
-    const meter = area ? meterD1(env.DB) : null;
-    if (meter) env = { ...env, DB: meter.binding };
-    const adminPath = url.pathname.replace(/\.data$/, "");
 
     if (url.pathname === "/health") {
       return createHealthResponse(env);
     }
+
+    if (
+      url.pathname !== "/robots.txt" &&
+      isBlockedSeoCrawler(request.headers.get("User-Agent"))
+    ) {
+      return new Response("Disallowed by robots.txt", {
+        status: 403,
+        headers: { "Cache-Control": "public, max-age=3600" },
+      });
+    }
+
+    const area = catalogRequestArea(url.pathname);
+    const meter = area ? meterD1(env.DB) : null;
+    if (meter) env = { ...env, DB: meter.binding };
+    const adminPath = url.pathname.replace(/\.data$/, "");
 
     let adminIdentity;
     const authPath = [

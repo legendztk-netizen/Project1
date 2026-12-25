@@ -42,6 +42,23 @@ D1 按**扫描行数**计费（`meta.rows_read`），不是按返回行数。Wor
 
 “已选定两端”的读取（报价准备）和组合存在性检查原本就只读几千行，未改动。
 
+## 2026-12-24 爬虫耗尽额度与全局 KV 缓存
+
+12-24 读取 5,446,497 行，超过 Free 额度；其中 99.3% 是 `catalog_*` 目录查询，每分钟定时任务全天只有约 3.9 万行。真人访问几乎为零，请求来自爬虫：SERankingBacklinksBot（约 550 次/天，集中在 FRA）、轮换浏览器 UA 的分布式爬虫，以及 4 个 Google Cloud IP 上伪装成 `Firefox/148 Linux` 的扫描器（探测 `/config.json`、`/openapi.json` 和 `/admin/*`，均为 401）。
+
+原因：`caches.default` 是**每个数据中心各自一份**。分布式爬虫 1 小时内从 17 个数据中心各访问几次目录页（UTC 16 点约 43 次请求读取 130 万行），几乎每次都同时错过内存缓存和本机房缓存，冷读一次约 1–4 万行。
+
+做法：在本机房 Cache API 之后增加全局 Workers KV 层（绑定 `CATALOG_CACHE`，生产命名空间 `hydraulic-hose-catalog-cache-production`）。
+
+- 查找顺序：同实例内存 → 本机房 Cache API → KV → D1。KV 命中后回填本机房缓存。
+- 键沿用 Cache API 的路径（含新鲜度令牌摘要），目录任何变化都会换键，因此不会读到旧数据；KV 条目 7 天过期，本机房缓存改为 1 天（同样按令牌区分版本）。
+- 单个 SKU 读取只要几行 D1，不写入 KV，把 Free 套餐每天 1,000 次 KV 写入留给分类/全目录这类昂贵范围。KV 读写失败或配额用完时回退 D1，不影响页面。
+- 指标 `catalog_d1_usage.catalogCache` 新增 `global`（KV 命中次数）。
+
+同时 `robots.txt` 拒绝 SERanking、Ahrefs、Semrush 等 SEO 工具链接爬虫，并在 `workers/app.ts` 入口对同批 User-Agent（除 `/robots.txt` 与 `/health` 外）直接返回 `403`，不进入路由和 D1；搜索引擎仍可正常抓取。
+
+`test/public-catalog-cache-d1.integration.test.ts` 的“cold data center”用例验证：另一个空的机房从 KV 读取，D1 读取少于 50 行；单 SKU 不写 KV；改价后旧键不再命中；KV 报配额错误时回退 D1。
+
 ## 守护测试
 
 `test/catalog-read-cost-d1.integration.test.ts` 在真实 D1 上：

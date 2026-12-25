@@ -41,6 +41,12 @@
       "bucket_name": "hydraulic-hose-private-files-local"
     }
   ],
+  "kv_namespaces": [
+    {
+      "binding": "CATALOG_CACHE",
+      "id": "hydraulic-hose-catalog-cache-local"
+    }
+  ],
   "images": {
     "binding": "IMAGES"
   },
@@ -101,6 +107,12 @@
         {
           "binding": "PRIVATE_FILES",
           "bucket_name": "hydraulic-hose-private-files-preview"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "CATALOG_CACHE",
+          "id": "674b225b87c04ba18d3fee7d8820f8b1"
         }
       ],
       "images": {
